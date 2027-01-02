@@ -4267,6 +4267,9 @@ readable. The differences:</p>
 <li><code>Utils.toJsonString</code> and <code>Utils.writeJson</code> write <code>null</code> for a null element of a list or array, where they left the place empty (#611).</li>
 <li>A dump holds NaN and Infinity as <code>{"class_name": "java.lang.Double", "value": "NaN"}</code>, not as a string. A 6.x process that is rolled back onto
   such a dump reads this as a document, and an entity with a <code>double</code> field there cannot be read.</li>
+<li>A dump keeps the type of numbers (#714): after a restore on the InMemoryDriver or PoppyDB an <code>int</code> is an <code>Integer</code> again, 6.x gave a <code>Long</code>, and a
+  decimal is a <code>BigDecimal</code> (or <code>Decimal128</code>), not a <code>Double</code>. Dumps of 6.x are read as before. A 6.x process reads a small <code>long</code> of a new dump as a
+  <code>Double</code> and a decimal as a document.</li>
 </ul>
 <p><strong>Do:</strong> replace <code>catch (ParseException e)</code> with <code>catch (JsonParseException e)</code>; if your own code uses <code>org.json.simple</code>, add
 <code>com.googlecode.json-simple:json-simple:1.1.1</code> to your application.</p>

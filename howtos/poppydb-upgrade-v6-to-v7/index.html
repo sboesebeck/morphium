@@ -2683,18 +2683,20 @@ more than three members and TLS were not part of the test.</p>
 <td>1.7 to 2.1 s</td>
 </tr>
 <tr>
-<td>7.0 primary stopped without a step-down, <code>w: "majority"</code></td>
-<td>none, but the writes during the final dump answer with an error</td>
-<td>final dump plus about 3 s</td>
+<td>7.0 primary stopped without a step-down, <code>w: "majority"</code> (small data set)</td>
+<td>none</td>
+<td>2.9 to 3.5 s, once</td>
 </tr>
 <tr>
-<td>7.0 primary stopped without a step-down, <code>w: 1</code></td>
-<td>20 and 32</td>
-<td>2.3 to 2.8 s</td>
+<td>7.0 primary stopped without a step-down, <code>w: 1</code> (up to 1,000,000 documents)</td>
+<td>none</td>
+<td>2.8 to 3.5 s, once</td>
 </tr>
 </tbody>
 </table>
-<p>Messages were all delivered, none twice, in every run with a step-down. Delivery paused for up to 5 s when a node was replaced.</p>
+<p>Messages were all delivered, none twice, in every run with a step-down or with a 7.0 primary. Delivery paused for up to 5 s when a node was replaced.</p>
+<p><strong>Large data sets:</strong> after every change of the primary the remaining secondary compares its data with the new primary and copies it if it differs, about 10 s for
+1,000,000 small documents in the test. If the old primary is down in that time, writes with <code>w: "majority"</code> have to wait, and only one node has all the data.</p>
 <h2 id="before-you-start">Before you start<a class="headerlink" href="#before-you-start" title="Permanent link">&para;</a></h2>
 <ol>
 <li><strong>Roles.</strong> With <code>--auth</code>, 7.0 enforces the roles of the users: a user with <code>roles: []</code> may do nothing. Assign the roles on 6.3, it stores them already. See
@@ -2740,7 +2742,7 @@ more than three members and TLS were not part of the test.</p>
 <p>Another node takes over, writes pause for about 3 to 4 s. The node does not become primary again for 120 s, so you have that time to stop it. This matters if it has the
 highest priority: after that time it takes over again.</p>
 <h3 id="3-the-old-primary">3. The old primary<a class="headerlink" href="#3-the-old-primary" title="Permanent link">&para;</a></h3>
-<p>Check that it is a secondary now (<code>db.hello().secondary</code>). Then stop it, replace the jar and start it. If it became primary again in the meantime, repeat step 2.</p>
+<p>Check that it is a secondary now and that the other secondary is in sync again (<code>db.hello().secondary</code> is <code>true</code> on both). Then stop it, replace the jar and start it. If it became primary again in the meantime, repeat step 2.</p>
 <h3 id="4-check">4. Check<a class="headerlink" href="#4-check" title="Permanent link">&para;</a></h3>
 <ul>
 <li>One primary, two secondaries, all with the new version.</li>
@@ -2764,12 +2766,14 @@ it the data is gone. What a dump of 6.3 does not keep is in the next section, it
 <li>does not contain the limits of capped collections.</li>
 </ul>
 <p>If you have to do it, <strong>stop the applications first</strong>. In the test with running writers acknowledged writes were lost.</p>
+<p>Dumps written by 7.0 keep the types of numbers and the limits of capped collections. What 6.3 has lost already stays as it is: an <code>int</code> that came back as a
+<code>long</code> is a <code>long</code> from then on.</p>
 <h2 id="going-back-to-63">Going back to 6.3<a class="headerlink" href="#going-back-to-63" title="Permanent link">&para;</a></h2>
 <p>It works the same way: secondaries first, step-down, then the old primary. A node with 6.3 reads what it needs from the primary.</p>
 <ul>
 <li>Go back to the old configuration. 6.3 ignores keys of the configuration file that it does not know, with a warning in the log.</li>
-<li>Do <strong>not</strong> start a whole set with 6.3 from dumps that 7.0 has written. 6.3 cannot read binaries with a subtype and <code>NaN</code> or
-  <code>Infinity</code> from them, they come back as sub-documents. Use the snapshot from before the
+<li>Do <strong>not</strong> start a whole set with 6.3 from dumps that 7.0 has written. 6.3 cannot read binaries with a subtype, decimals and <code>NaN</code> or
+  <code>Infinity</code> from them, they come back as sub-documents, and a <code>long</code> that fits an <code>int</code> comes back as a <code>double</code>. Use the snapshot from before the
   upgrade for that, the changes since then are lost.</li>
 <li>Capped collections lose their limit again with the next change of the primary.</li>
 </ul>

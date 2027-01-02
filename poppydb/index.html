@@ -3729,6 +3729,7 @@ restore finding and the highest-priority one lifts its guard by itself (#391, <c
 complete copy, one that lost different files, or one that does not answer keeps every guard
 in place. To pick a node by hand - a mixed-version set during a rolling upgrade, or a peer
 that is down - run <code>db.adminCommand({poppyAcceptPartialRestore: 1})</code> on it.</p>
+<p>A dump of 7.0 keeps the type of numbers (<code>int</code>, <code>long</code>, <code>decimal</code>); what was restored from an older dump stays <code>long</code> where that dump had lost the <code>int</code>.</p>
 <p>Dumps written before 6.3.2 remain readable - they are read as UTF-8 with a fallback for the
 platform default encoding they were written under, and raw newlines inside string values are
 preserved. Keep old dumps and try them; a restore attempt is cheap and the log says exactly
@@ -4928,7 +4929,7 @@ Netty internals, replace the configuration via <code>-Dlogback.configurationFile
 </tr>
 <tr>
 <td><code>shutdown</code></td>
-<td>Stops this node: a primary steps down first unless <code>force: true</code> (immediately, refusing re-election for 60s - there is no secondary catch-up wait, so writes not yet replicated at that moment can be lost; <code>timeoutSecs</code> is accepted but has no effect), the reply goes out, then <code>PoppyDB.shutdown()</code> runs (final dump included) on its own thread. Works on a RECOVERING node. Requires an authenticated connection under <code>--auth</code> - auth is binary here, so <strong>any</strong> authenticated user can stop the node</td>
+<td>Stops this node: a primary hands over first unless <code>force: true</code> (see <a href="#handover-before-a-primary-stops-or-steps-down">Handover</a>; <code>timeoutSecs</code> limits the catch-up, default 15, capped at 60; re-election is refused for 60s), the reply goes out, then <code>PoppyDB.shutdown()</code> runs (final dump included) on its own thread. Works on a RECOVERING node. Requires an authenticated connection under <code>--auth</code> - auth is binary here, so <strong>any</strong> authenticated user can stop the node</td>
 </tr>
 <tr>
 <td><code>listCommands</code></td>
@@ -4976,7 +4977,7 @@ Netty internals, replace the configuration via <code>-Dlogback.configurationFile
 </tr>
 <tr>
 <td><code>replSetStepDown</code></td>
-<td>Step down from primary (for replica sets)</td>
+<td>Step down from primary (for replica sets), with a <a href="#handover-before-a-primary-stops-or-steps-down">handover</a>; <code>secondaryCatchUpPeriodSecs</code> defaults to 10, 0 = do not wait, capped at 60</td>
 </tr>
 <tr>
 <td><code>poppyAcceptPartialRestore</code></td>
@@ -5045,7 +5046,18 @@ that JVM is affected. Neither is undone by <code>PoppyDB.shutdown()</code>.</p>
 </tbody>
 </table>
 <p><strong>Impact on tests/applications:</strong> the original primary only returns if it was configured with a <em>higher priority</em> than the node that took over. In a cluster where all nodes share the default priority (50), the new leader keeps leadership — do not wait for a specific node to become primary, verify that <em>any</em> node did.</p>
+<h4 id="handover-before-a-primary-stops-or-steps-down">Handover before a primary stops or steps down<a class="headerlink" href="#handover-before-a-primary-stops-or-steps-down" title="Permanent link">&para;</a></h4>
+<p><code>PoppyDB.shutdown()</code> (SIGTERM), the <code>shutdown</code> command and <code>replSetStepDown</code> on the primary of an elected set with more than one member do this:</p>
+<ol>
+<li>Commands that change data, transaction statements that write and commits are held back, in the order of their connection. Reads, <code>hello</code>, heartbeats and replication go on, the node still reports itself primary.</li>
+<li>The node waits for its secondaries to acknowledge everything written so far. The wait ends when all have it, 1 s after a majority has it, when no member that is behind has advanced for 2 s, or after the time limit: 5 s on shutdown (system property <code>morphiumserver.shutdownCatchUpTimeoutMs</code>, <code>ElectionConfig.setShutdownCatchUpTimeoutMs</code>), <code>secondaryCatchUpPeriodSecs</code> for <code>replSetStepDown</code>, <code>timeoutSecs</code> for the <code>shutdown</code> command. Members the primary cannot reach are not waited for.</li>
+<li>The node steps down and answers the held commands with <code>NotWritablePrimary</code> (10107), in a transaction with the label <code>TransientTransactionError</code>. None of them has been executed, so clients repeat them on the new primary.</li>
+</ol>
+<p>If the wait does not finish, the node logs a WARN with the sequence of every member and steps down anyway: writes a lagging member did not get can then be lost if that member becomes primary. A write that waits for more members than have caught up ends with <code>PrimarySteppedDown</code> (189). If the step-down does not take place and the node stays primary, the held commands are executed (during a shutdown they are refused). <code>force: true</code> on the <code>shutdown</code> command skips the handover. A single node, a static set and a secondary stop as before.</p>
+<p>On shutdown the node closes the connections with change streams of clients before it writes the final dump and takes no new ones, so they go on at the new primary at once.</p>
+<p>A write is held back for at most the time of the wait. On shutdown that time comes on top of the final dump, so give the supervisor (<code>TimeoutStopSec</code>, <code>docker stop -t</code>) enough of it.</p>
 <h4 id="priority-takeover">Priority Takeover<a class="headerlink" href="#priority-takeover" title="Permanent link">&para;</a></h4>
+<p>The priority takeover does not use the handover: it only happens once the peer with the higher priority has caught up.</p>
 <p>A leader periodically checks whether a peer with higher priority is available. It hands leadership over once that peer</p>
 <ul>
 <li>answers the leader's heartbeats (it is online and reachable), and</li>
