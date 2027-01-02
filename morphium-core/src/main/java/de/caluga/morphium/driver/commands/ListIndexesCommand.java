@@ -22,15 +22,9 @@ public class ListIndexesCommand extends MongoCommand<ListIndexesCommand> {
     }
 
     public List<IndexDescription> execute() throws MorphiumDriverException {
-        var msg = getConnection().sendCommand(this);
-        var crs = getConnection().getAnswerFor(msg, getConnection().getDriver().getDefaultBatchSize());
         List<IndexDescription> lst = new ArrayList<>();
 
-        while (crs.hasNext()) {
-            Map<String, Object> next = crs.next();
-
-            if (CommandStatus.of(next).isFailure()) continue;
-
+        for (Map<String, Object> next : executeRaw()) {
             var idx = IndexDescription.fromMap(next);
 
             if (idx.getKey().containsKey("_ftsx") && idx.getKey().get("_fts").equals("text")) {
@@ -46,6 +40,23 @@ public class ListIndexesCommand extends MongoCommand<ListIndexesCommand> {
             }
 
             lst.add(idx);
+        }
+
+        return lst;
+    }
+
+    /** the indexes as the server lists them, with the options {@link IndexDescription} does not carry */
+    public List<Map<String, Object>> executeRaw() throws MorphiumDriverException {
+        var msg = getConnection().sendCommand(this);
+        var crs = getConnection().getAnswerFor(msg, getConnection().getDriver().getDefaultBatchSize());
+        List<Map<String, Object>> lst = new ArrayList<>();
+
+        while (crs.hasNext()) {
+            Map<String, Object> next = crs.next();
+
+            if (CommandStatus.of(next).isFailure()) continue;
+
+            lst.add(next);
         }
 
         setConnection(null); //cursor released connection already!!!!!

@@ -368,6 +368,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### InMemoryDriver and PoppyDB: `listIndexes` returns all options of an index (#716)
+The listing left out `weights` (it always said 1 per field), `default_language`, `language_override`, `wildcardProjection`, `bits`, `min`, `max`, `2dsphereIndexVersion`, `storageEngine` and others. As secondaries and dumps build their indexes from it, after a failover or a restore the application could no longer create its own index (85 `IndexOptionsConflict`). A text index now lists what MongoDB fills in, and these defaults equal absent options in the comparison. A 2d index with fractional bounds keeps them in a restore, and `{"$**": "text"}` is accepted again. Weights that an older version already lost in a dump or on a secondary stay lost: drop such an index and create it again.
+
 #### InMemoryDriver and PoppyDB: a dump keeps the type of numbers (#714)
 After a restart from a dump an `int` came back as a `long`, a decimal as a `double` (or an `int`-like `long`, for a whole one) and `NaN`, `Infinity` and `-0` of a `Decimal128` as a string, so the types and `dbHash` of a node changed. A dump now has `"format" : 2`: an `int` is restored as `Integer`, a `long` as `Long` (in the `int` range it is written as `5e0`), a decimal as the class the store held, with all digits and the scale. Dumps without `format` are read as before; what came from such a dump stays `Long`, also in the next one. This version refuses a dump with a newer format. 6.3 reads a small `long` of a new dump as a `double` and a decimal as a sub-document.
 

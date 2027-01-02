@@ -21,7 +21,8 @@ final class IndexRules {
     /** the fields that may start with $: those of a DBRef, and the wildcard */
     private static final Set<String> DOLLAR_FIELDS = Set.of("$id", "$ref", "$db", "$**");
     /** what makes two indexes on the same key two indexes; all other options are only a difference between them */
-    private static final List<String> SIGNATURE = List.of("unique", "sparse", "partialFilterExpression", "collation");
+    private static final List<String> SIGNATURE = List.of("unique", "sparse", "partialFilterExpression", "collation",
+            "wildcardProjection");
     private static final Map<String, Object> COLLATION_DEFAULTS = Map.of("caseLevel", false, "caseFirst", "off", "strength", 3.0, "numericOrdering", false,
             "alternate", "non-ignorable", "maxVariable", "punct", "normalization", false, "backwards", false);
 
@@ -121,7 +122,8 @@ final class IndexRules {
     private static void checkWildcard(Map<?, ?> key, Map<String, Object> options) throws MorphiumDriverException {
         List<?> wildcards = key.keySet().stream().filter(IndexRules::isWildcard).toList();
 
-        if (wildcards.isEmpty()) {
+        // {"$**": "text"} is a text index over every field, not a wildcard index
+        if (wildcards.isEmpty() || "text".equals(key.get("$**")) && wildcards.size() == 1) {
             return;
         }
 
@@ -206,9 +208,43 @@ final class IndexRules {
         return one.equals(other);
     }
 
-    /** whether two indexes do the same, their names aside */
-    static boolean sameOptions(Map<String, Object> first, Map<String, Object> second) {
-        return comparable(first).equals(comparable(second));
+    /** whether two indexes on this key do the same, their names aside */
+    static boolean sameOptions(Map<?, ?> key, Map<String, Object> first, Map<String, Object> second) {
+        return comparable(withTextDefaults(key, first)).equals(comparable(withTextDefaults(key, second)));
+    }
+
+    /**
+     * The options of a text index with what MongoDB fills in: a weight of 1 for every text field of the key that has none, the languages and the version. The
+     * options of every other index are returned as they are.
+     */
+    static Map<String, Object> withTextDefaults(Map<?, ?> key, Map<String, Object> options) {
+        if (!key.containsValue("text")) {
+            return options;
+        }
+
+        Map<String, Object> ret = options == null ? new LinkedHashMap<>() : new LinkedHashMap<>(options);
+        Map<String, Object> weights = new LinkedHashMap<>();
+        key.forEach((field, value) -> {
+            if ("text".equals(value)) {
+                weights.put(String.valueOf(field), 1);
+            }
+        });
+
+        // a weight may name a field that is not in the key; MongoDB keeps weights as int
+        if (ret.get("weights") instanceof Map<?, ?> given) {
+            given.forEach((field, weight) -> weights.put(String.valueOf(field), weight instanceof Number n ? (Object) n.intValue() : weight));
+        }
+
+        ret.put("weights", weights);
+        ret.putIfAbsent("default_language", "english");
+        ret.putIfAbsent("language_override", "language");
+        ret.putIfAbsent("textIndexVersion", 3);
+        return ret;
+    }
+
+    /** the options a listing returns as they were given, beyond the ones it has always returned */
+    static boolean isListedAsGiven(String option) {
+        return FIELDS.contains(option) && !List.of("key", "name", "v", "ns", "dropDups").contains(option);
     }
 
     /** the options of an index as far as they say what it does: without name, key and housekeeping fields, false as absent, numbers by value */
@@ -233,6 +269,11 @@ final class IndexRules {
                     full.remove("version");
                     ret.put(e.getKey(), full);
                 }
+            } else if (e.getKey().equals("wildcardProjection") && e.getValue() instanceof Map<?, ?> projection) {
+                // true and 1 include a field alike
+                Map<Object, Object> numbers = new HashMap<>();
+                projection.forEach((k, v) -> numbers.put(k, v instanceof Boolean b ? (Object) (b ? 1.0 : 0.0) : byValue(v)));
+                ret.put(e.getKey(), numbers);
             } else {
                 ret.put(e.getKey(), byValue(e.getValue()));
             }
