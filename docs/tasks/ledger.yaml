@@ -4524,6 +4524,8 @@ tasks:
   - 'a pipeline that starts with $group copies the groups, not the documents'
   - 'the answers, the form of _id and the stored documents are the same as with the copying path'
   evidence: 'InMemGroupWithoutCopyTest (8 tests): 2 red before (500 copies for 500 stored documents), at most 5 after; 6 guards (equality with the copying path, stored documents unchanged, results not aliased, error of the stage) green before and after; the aggregation tests of the module (834) green.'
+  commits:
+  - d787cc83e
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggregator.java
