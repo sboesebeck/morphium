@@ -1,0 +1,674 @@
+# Morphium
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="branding/morphium-logo-dark.svg">
+    <img src="branding/morphium-logo.svg" alt="Morphium" width="640">
+  </picture>
+</p>
+
+**Feature-rich MongoDB ODM and messaging framework for Java 21+**
+
+Available languages: English and [Deutsch](README.de.md)
+
+- 🗄️ **High-performance object mapping** with annotation-driven configuration
+- 📨 **Integrated message queue** backed by MongoDB (no extra infrastructure)
+- ⚡ **Multi-level caching** with cluster-wide invalidation
+- 🔌 **Custom MongoDB wire-protocol driver** tuned for Morphium
+- 🧪 **In-memory driver** for fast tests (no MongoDB required)
+- 🌱 **[PoppyDB](https://sboesebeck.github.io/morphium/poppydb/)** — MongoDB-compatible in-memory server: replica sets, auth/TLS, messaging backend
+- 📚 **[Jakarta Data 1.0](#-jakarta-data-and-the-frameworks)** — `@Repository` interfaces for Quarkus and Spring Boot; **passes all 73 tests of the standalone TCK suite** (from 7.0)
+- 🚀 **Java 21+** — modern language baseline (pattern matching, sealed types)
+
+[![Maven Central](https://img.shields.io/maven-central/v/de.caluga/morphium.svg)](https://search.maven.org/artifact/de.caluga/morphium)
+[![Tests](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fsboesebeck%2Fmorphium%2Ftest-results%2Fbadges%2Ftests.json)](https://github.com/sboesebeck/morphium/releases)
+[![Jakarta Data TCK](https://img.shields.io/badge/Jakarta%20Data%20TCK-73%20of%2073-brightgreen)](#-jakarta-data-and-the-frameworks)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
+
+> ### ⬆️ Coming from Morphium 6? Read [Migrating from 6 to 7](docs/howtos/migration-v6-to-v7.md) first
+>
+> 7.0 keeps the storage format and most applications compile unchanged, but the **write path behaves differently**: rejected
+> writes raise, and a write whose reply is lost is only sent again where the server applies it once. The page lists every change, how to find the affected
+> code, and what to do. What you get in return: [What’s new in 7.0](#-whats-new-in-v70).
+>
+> 7.0 is the version on `develop`. The dependency snippets on this page name the last release.
+
+## 🎯 Why Morphium?
+
+Morphium is the only Java ODM that ships a message queue living inside MongoDB. If you already run MongoDB, you can power persistence, messaging, caching, and change streams with a single component.
+
+| Feature | Morphium | Morphium + PoppyDB | Spring Data + RabbitMQ | Kafka |
+|---------|----------|--------------------|------------------------|-------|
+| Infrastructure | MongoDB only | **None** — embedded Java server | MongoDB + RabbitMQ | MongoDB + Kafka |
+| Setup complexity | ⭐ Very low | ⭐ Minimal (one dependency) | ⭐⭐⭐ Medium | ⭐⭐⭐⭐⭐ High |
+| Message persistence | Built in | Snapshots (optional) | Optional | Built in |
+| Message priority | ✅ Yes | ✅ Yes | ✅ Yes | ❌ No |
+| Distributed locks | ✅ Yes | ✅ Yes | ❌ No | ❌ No |
+| Throughput, one-way send→receive* | ~870–1,250 msg/s | ~770–4,900 msg/s | 10K–50K msg/s | 100K+ msg/s |
+| Round-trip request→response (ping-pong)* | 89 msg/s | **223 msg/s (2.5×)** | — | — |
+| Operations | ⭐ Very easy | ⭐ Trivial (single process) | ⭐⭐ Medium | ⭐⭐⭐⭐ Complex |
+
+_* All numbers are indicative and depend heavily on hardware and workload; Morphium's are
+[measured](docs/v5-vs-v6-performance.md), the RabbitMQ/Kafka columns quote typical vendor/
+community figures. **One-way** (send→receipt, no reply) runs ~870–1,250 msg/s against a
+3-node MongoDB replica set; PoppyDB runs in-process and scales with the host, from ~770
+msg/s on a small CI box up to ~4,900 msg/s on an M1 Ultra desktop. **Round-trip**
+(request→response) is where the tight PoppyDB/Morphium Messaging integration shows: 223
+msg/s at 4.5 ms latency vs. 89 msg/s at 11.3 ms against MongoDB — 2.5× the throughput at
+less than half the latency, confirmed by a symmetric re-measurement (2.34–2.49×, PoppyDB
+p50 ~2.1 ms vs MongoDB p50 ~5.0 ms, with a much tighter p99 tail). Full methodology, the
+Kafka comparison and per-message cost breakdown are in
+[docs/v5-vs-v6-performance.md](docs/v5-vs-v6-performance.md)._
+
+_**How does Kafka's 100K+ figure hold up?** That number is real for Kafka's normal batched,
+async mode — but forced into Morphium's semantics (synchronous, individually-acknowledged
+sends) on the same hardware, Kafka drops to ~8–10K msg/s vs. ~1,800 msg/s for
+Morphium+PoppyDB — a 4–5× gap, not 100+. The difference is architecture, not
+implementation quality: Kafka's headline throughput comes from batching, and Morphium
+deliberately acknowledges every message individually. Client-side batching narrows that
+gap for Morphium too (`sendMessages()`/`sendAnswers()`, ~4× over unbatched `sendMessage()`)
+— details in [docs/v5-vs-v6-performance.md](docs/v5-vs-v6-performance.md)._
+
+## 🌱 PoppyDB — MongoDB-Compatible In-Memory Server
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="branding/poppydb-logo-dark.svg">
+    <img src="branding/poppydb-logo.svg" alt="PoppyDB" width="560">
+  </picture>
+</p>
+
+PoppyDB is Morphium's sibling product: an in-memory server that speaks the MongoDB wire
+protocol. Any client connects — `mongosh`, Compass, PyMongo, the official drivers, and of
+course Morphium. It starts in milliseconds and needs zero infrastructure: no Docker, no
+Testcontainers, no MongoDB installation.
+
+- Wire protocol, change streams, aggregation pipeline, indexes, transactions
+- **Replica-set emulation** with real leader election and automatic failover
+- **SCRAM authentication + TLS** (6.3.0) — `mongosh` logs in exactly as against real MongoDB
+- **Role authorization** (7.0) — stored roles are enforced with `--auth`; assign `readWrite` per
+  database, custom roles with `createRole`/`grantRolesToUser`, `--authorization false` is the
+  temporary fallback until 7.1
+- **Declarative user provisioning** (6.3.0) via `--users-file` — idempotent, replicated, version-gated
+- **Snapshot persistence** — periodic dumps, automatic restore on startup
+- **Messaging backend** — server-side optimizations specifically for Morphium Messaging
+
+### How-to: embedded test backend
+
+```xml
+<dependency>
+    <groupId>de.caluga</groupId>
+    <artifactId>poppydb</artifactId>
+    <version>6.3.19</version>
+    <scope>test</scope>
+</dependency>
+```
+
+```java
+PoppyDB server = new PoppyDB(27017, "localhost", 100, 10);
+server.start();
+// ... any MongoDB client can connect to localhost:27017 now ...
+server.shutdown();
+```
+
+### How-to: the CLI — a throwaway MongoDB for ANY test suite
+
+The embedded route above is Java-only; the CLI jar works for every stack. It is a single
+self-contained jar from Maven Central (classifier `cli`) — your Python/Node/Go/Rust
+integration tests get a MongoDB-compatible server in milliseconds, no Docker image, no
+Testcontainers, nothing to install:
+
+```bash
+curl -O https://repo1.maven.org/maven2/de/caluga/poppydb/6.3.19/poppydb-6.3.19-cli.jar
+
+# start for a test run: --no-config keeps it isolated from any stray
+# ~/.config/poppydb/config on a developer machine - same flags, same behavior in CI
+java -jar poppydb-6.3.19-cli.jar --port 27017 --no-config
+```
+
+Point your test suite at `mongodb://localhost:27017`, kill the process afterwards — state is
+gone (unless you want persistence, see below). `--help` lists all options.
+
+The CLI is not just a test tool, though: **as a messaging backend it is production-ready** —
+that is exactly what PoppyDB's server-side messaging optimizations are for. Run it with
+snapshot persistence, a replica set for HA, and auth/TLS (all below), and you have a
+standing message broker with a single jar. It is a general-purpose MongoDB *replacement*
+only for dev/test — but for Morphium Messaging it is the recommended dedicated backend, see
+the [deployment playbook](docs/howtos/poppydb-deployment.md).
+
+### How-to: standalone server with persistence
+
+```bash
+java -jar poppydb-6.3.19-cli.jar --port 27017 --dump-dir ./data --dump-interval 300
+```
+
+Snapshots every 5 minutes, final dump on shutdown, automatic restore on the next start.
+Config can also live in a properties file: `--cfg /etc/poppydb/config` (validate it upfront
+with `--check-config`, inspect the effective result with `--print-config`).
+
+### How-to: 3-node replica set
+
+One process per node, each with the same seed list — election picks the primary, failover is
+automatic:
+
+```bash
+java -jar poppydb-6.3.19-cli.jar -p 17017 --rs-name myrs \
+  --rs-seed host1:17017,host2:17017,host3:17017 --rs-priorities 100,50,50
+```
+
+Users (`admin.system.users`) replicate across the set, so logins survive failover.
+
+### How-to: authentication + TLS (6.3.0)
+
+```bash
+java -jar poppydb-cli.jar -p 27018 --auth --rootUser admin --rootPassword s3cr3t \
+  --ssl --sslKeystore server.jks --sslKeystorePassword changeit
+
+mongosh "mongodb://admin:s3cr3t@localhost:27018/test?authSource=admin"
+```
+
+For provisioning a whole user set declaratively, point `--users-file` at a JSON file — applied
+idempotently on every leadership change, protected against rollback by a version gate.
+
+### How-to: message queue without MongoDB
+
+Morphium Messaging runs on PoppyDB as its backend — a full message queue (topics, exclusive
+delivery, request/response) with a single Java dependency. This is a production use case,
+not a test trick: PoppyDB and Morphium Messaging are optimized for each other, and a
+standalone PoppyDB (CLI, with persistence + replica set + auth/TLS) makes a dedicated
+message broker without operating a MongoDB:
+
+```java
+PoppyDB server = new PoppyDB(27017, "localhost", 100, 10);
+server.start();
+
+try (Morphium morphium = new Morphium(cfg)) {          // cfg points at localhost:27017
+    MorphiumMessaging messaging = morphium.createMessaging();
+    messaging.addListenerForTopic("orders", (mq, msg) -> {
+        System.out.println("new order: " + msg.getValue());
+        return null;
+    });
+    messaging.start();
+}
+```
+
+📖 **Deep dives:** [Online documentation](https://sboesebeck.github.io/morphium/poppydb/) ·
+[PoppyDB guide](docs/poppydb.md) ·
+[Production deployment playbook](docs/howtos/poppydb-deployment.md) ·
+[Migrating from MongoDB](docs/howtos/migration-mongodb-to-poppydb.md) ·
+[Upgrading from 6.3 to 7.0](docs/howtos/poppydb-upgrade-v6-to-v7.md)
+
+## ✅ Requirements
+- Java 21 or newer
+- MongoDB 5.0+ for production deployments
+- Maven
+
+- Quarkus 4.0 for the Quarkus extension of 7.0
+- Spring Boot 4.1 or newer for the Spring Boot starter of 7.0
+
+Upgrading? [6 → 7](docs/howtos/migration-v6-to-v7.md) · [6.2 → 6.3](docs/howtos/migration-v6_2-to-v6_3.md) ·
+[5 → 6](docs/howtos/migration-v5-to-v6.md)
+
+## ⚡ Quick Start
+
+### Maven dependency
+
+```xml
+<dependency>
+  <groupId>de.caluga</groupId>
+  <artifactId>morphium</artifactId>
+  <version>6.3.19</version>
+</dependency>
+```
+
+Morphium calls SLF4J. From 7.0 on it brings no logging backend (6.x pulled in Logback). With 7.0 or later add any SLF4J 2 provider, for example Logback (the version is explicit because your application does not inherit Morphium's parent POM):
+
+```xml
+<dependency>
+  <groupId>ch.qos.logback</groupId>
+  <artifactId>logback-classic</artifactId>
+  <version>1.5.37</version>
+</dependency>
+```
+
+Server-side JavaScript (`$where`, `$function`, mapReduce) on the InMemoryDriver needs GraalJS, which is optional from 7.0 on:
+
+```xml
+<dependency>
+  <groupId>org.graalvm.polyglot</groupId>
+  <artifactId>polyglot</artifactId>
+  <version>25.0.1</version>
+</dependency>
+<dependency>
+  <groupId>org.graalvm.polyglot</groupId>
+  <artifactId>js</artifactId>
+  <version>25.0.1</version>
+  <type>pom</type>
+</dependency>
+```
+
+Collations of the InMemoryDriver match MongoDB only with ICU4J, which is optional; without it `java.text.Collator` approximates them ([details](docs/inmemory-driver.md#collations)):
+
+```xml
+<dependency>
+  <groupId>com.ibm.icu</groupId>
+  <artifactId>icu4j</artifactId>
+  <version>57.1</version>
+</dependency>
+```
+
+### Object mapping example
+
+```java
+import de.caluga.morphium.Morphium;
+import de.caluga.morphium.MorphiumConfig;
+import de.caluga.morphium.annotations.*;
+import de.caluga.morphium.driver.MorphiumId;
+import java.time.LocalDateTime;
+import java.util.List;
+
+// Entity definition
+@Entity
+public class User {
+    @Id
+    private MorphiumId id;
+    private String name;
+    private String email;
+    private LocalDateTime createdAt;
+    // getters/setters
+}
+
+// Configuration
+MorphiumConfig cfg = new MorphiumConfig();
+cfg.connectionSettings().setDatabase("myapp");
+cfg.clusterSettings().addHostToSeed("localhost", 27017);
+cfg.driverSettings().setDriverName("PooledDriver");
+
+Morphium morphium = new Morphium(cfg);
+
+// Store entity
+User user = new User();
+user.setName("John Doe");
+user.setEmail("john@example.com");
+user.setCreatedAt(LocalDateTime.now());
+morphium.store(user);
+
+// Query
+List<User> users = morphium.createQueryFor(User.class)
+    .f("email").matches(".*@example.com")
+    .sort("createdAt")
+    .asList();
+```
+
+### Messaging example
+
+```java
+import de.caluga.morphium.messaging.MorphiumMessaging;
+import de.caluga.morphium.messaging.Msg;
+
+// Messaging setup
+MorphiumMessaging messaging = morphium.createMessaging();
+messaging.setSenderId("my-app");
+messaging.start();
+
+// Send a message
+Msg message = new Msg("orderQueue", "Process Order", "Order #12345");
+message.setPriority(5);
+message.setTtl(300000); // 5 minutes
+messaging.sendMessage(message);
+
+// Receive messages
+messaging.addListenerForTopic("orderQueue", (m, msg) -> {
+    // process order ...
+    return null; // no reply
+});
+```
+
+### Properties & environment configuration
+
+```bash
+# Environment variables
+export MONGODB_URI='mongodb://user:pass@localhost:27017/app?replicaSet=rs0'
+export MORPHIUM_DRIVER=inmem
+
+# System properties
+mvn -Dmorphium.uri='mongodb://localhost/mydb' test
+
+# Properties file (morphium.properties)
+morphium.hosts=mongo1.example.com:27017,mongo2.example.com:27017
+morphium.database=myapp
+morphium.replicaSet=myReplicaSet
+```
+
+## 📚 Jakarta Data and the Frameworks
+
+Beyond the ODM API, Morphium implements [Jakarta Data 1.0](https://jakarta.ee/specifications/data/1.0/): declare a
+`@Repository` interface, get the implementation. It is generated at build time on Quarkus and a runtime proxy on
+Spring Boot; both use the optional module `morphium-jakarta-data`, so the core stays free of it.
+
+```java
+@Repository
+public interface OrderRepository extends CrudRepository<Order, MorphiumId> {
+    List<Order> findByStatusAndTotalGreaterThan(String status, double min);          // derived from the name
+    CursoredPage<Order> findByStatusOrderByCreatedAtDesc(String status, PageRequest p); // keyset pagination
+
+    @Query("SELECT status, COUNT(this), SUM(total) GROUP BY status")                  // JDQL, record result
+    List<StatusStats> statistics();
+
+    @Query("UPDATE Order SET status = :to WHERE status = :from")                      // one server command
+    long move(@Param("from") String from, @Param("to") String to);
+
+    record StatusStats(String status, long count, double total) {}
+}
+```
+
+Covered: derived queries (incl. `IgnoreCase`), `@Find`/`@Delete`/`@Insert`/`@Save`/`@Update`, JDQL `SELECT`/`UPDATE`/`DELETE`,
+`Page`/`CursoredPage`/`Sort`/`Limit`, `Stream`, arrays, `CompletionStage`, repositories without a primary entity.
+Morphium-specific extras are marked as such (`@AtomicUpdate` for leases and counters, `MorphiumRepository` for
+direct access to `Morphium`).
+
+**Conformance:** the standalone entity tests of the **Jakarta Data TCK 1.0.0 pass 73 of 73**, on the in-memory driver
+and on a real MongoDB 8, with an empty exclusion list (CDI, signature and web parts need a Jakarta EE container and are
+not run). From 7.0. Reproduce it with
+`cd spring-boot-morphium && mvn -nsu test -Dtest=JakartaDataTckTest`; details in the
+[Jakarta Data guide](docs/jakarta-data.md#conformance-jakarta-data-tck).
+
+<table>
+<tr><th>Quarkus</th><th>Spring Boot</th></tr>
+<tr><td valign="top">
+
+```xml
+<dependency>
+  <groupId>de.caluga</groupId>
+  <artifactId>quarkus-morphium</artifactId>
+  <version>6.3.15</version>
+</dependency>
+```
+
+```properties
+quarkus.morphium.database=shop
+quarkus.morphium.hosts=localhost:27017
+```
+
+</td><td valign="top">
+
+```xml
+<dependency>
+  <groupId>de.caluga</groupId>
+  <artifactId>morphium-spring-boot-starter</artifactId>
+  <version>6.3.15</version>
+</dependency>
+```
+
+```properties
+morphium.database=shop
+morphium.hosts=localhost:27017
+```
+
+</td></tr>
+</table>
+
+Both bring the repositories, health checks and `@MorphiumTransactional`; the Quarkus extension adds build-time
+generation, Dev Services, a test module and a migration runner. Guides: [Quarkus](docs/quarkus-extension.md) ·
+[Spring Boot](docs/spring-boot.md). A live demo: the [Quarkus Morphium Showcase](https://morphium.kopp-cloud.de/).
+
+**Enums** are stored by name; `@Enumerated(EnumType.ORDINAL)` on a field (or `morphium.enum-type=ORDINAL` for all
+fields) stores the ordinal, so sorts and range queries follow the order of the constants. Reading takes both forms;
+existing documents are not rewritten, see [Enums](docs/configuration-reference.md#enums) before you switch.
+
+## 📚 Documentation
+
+### Quick access
+- **[Documentation hub](docs/index.md)** – entry point for all guides
+- **[Overview](docs/overview.md)** – core concepts, quick start, compatibility
+- **[Migrating from 6 to 7](docs/howtos/migration-v6-to-v7.md)** – every behaviour change of 7.0, how to find affected code, what to do
+- **[Upgrade v6.2→v6.3](docs/howtos/migration-v6_2-to-v6_3.md)** – what changes in 6.3.x
+- **[Upgrade v6.1→v6.2](docs/howtos/migration-v6_1-to-v6_2.md)** – migration checklist for 6.2.x
+- **[Migration v5→v6](docs/howtos/migration-v5-to-v6.md)** – step-by-step upgrade guide
+- **[InMemory Driver Guide](docs/howtos/inmemory-driver.md)** – capabilities, caveats, testing tips
+- **[PoppyDB Guide](docs/poppydb.md)** – the MongoDB-compatible in-memory server in depth
+- **[PoppyDB Deployment Playbook](docs/howtos/poppydb-deployment.md)** – config file, replica sets, auth/TLS in production
+- **[Jakarta Data](docs/jakarta-data.md)** – repositories, JDQL, pagination, TCK conformance; **[Quarkus](docs/quarkus-extension.md)** · **[Spring Boot](docs/spring-boot.md)**
+- **[Optimistic Locking (`@Version`)](docs/howtos/optimistic-locking.md)** – prevent lost updates with `@Version`
+- **[SSL/TLS & MONGODB-X509](docs/ssl-tls.md)** – encrypted connections and certificate-based authentication
+
+### More resources
+- Aggregation examples: `docs/howtos/aggregation-examples.md`
+- Messaging implementations: `docs/howtos/messaging-implementations.md`
+- Performance guide: `docs/performance-scalability-guide.md`
+- Production deployment: `docs/production-deployment-guide.md`
+- Monitoring & troubleshooting: `docs/monitoring-metrics-guide.md`
+- Live monitoring & load testing: [Morpheus](https://github.com/sboesebeck/morpheus) — terminal UI/CLI for watching messages, topics and node health in real time, no code required
+
+## 🚀 What’s New in v7.0
+
+7.0 is about writes you can trust. **[Migrating from 6 to 7](docs/howtos/migration-v6-to-v7.md)** goes through all changes step
+by step; the [CHANGELOG](CHANGELOG.md) has every detail.
+
+### Failures are no longer silent
+- **A rejected write raises.** A violated unique index, a `$pull` on something that is no array or a path below a scalar used to come
+  back in the server's reply and was ignored. Now `Query.set`, `inc`, `push`, `remove`, `store()` of an existing entity and the bulk
+  context throw a `MorphiumDriverException`.
+- **Retryable writes.** If the connection dies after a write was sent, Morphium sends a single-document write again with the same
+  transaction number: a replica set applies it once. Where the server cannot tell (many documents, a standalone mongod), it is not
+  sent again, which could count an `inc` twice: you get a `MorphiumWriteStateUnknownException` and decide.
+- **One retry mechanism.** Failures are classified by whether the command can have reached the server. `retryReads` and `retryWrites`
+  take effect now, and the retry settings of the configuration reach the driver.
+- **Dead pool connections are found before use.** A connection that the server or a load balancer closed while it was idle is
+  replaced before the next command, over TLS as well.
+
+### Atomic updates without driver maps
+- `query.modify().set(...).inc(...).setOnInsert(...).upsert().findOneAndUpdate(ReturnDocument.AFTER)` builds one atomic update with
+  mapped field names and values (incubating).
+- `LeaseManager` provides leases with an owner, an expiry and a fencing token (incubating).
+- Every way to write a value, `store()`, `Query.set`, the builder and `findOneAndUpdate(Map)`, stores it in the same form.
+
+### Object mapping
+- Java `record`s as `@Embedded` values. A `record` as `@Entity` can be read and written with a preset id; Morphium writes nothing back
+  into it (no generated id, `@Version` or `@LastChange`).
+- `@Enumerated(EnumType.ORDINAL)` for enums that sort and filter by the order of their constants.
+- `BigDecimal` can be stored exactly as decimal128: `objectMappingSettings().setUseBsonDecimal128(true)`. Off by default in 7.x.
+- `KeyRename` renames the keys inside embedded documents that are already stored.
+
+### Jakarta Data, Quarkus and Spring Boot
+- 73 of 73 standalone tests of the Jakarta Data TCK 1.0.0 pass. New are `@AtomicUpdate`, derived `updateBy...` methods, JDQL
+  `UPDATE` and `DELETE`, and repositories without a primary entity. See [Jakarta Data and the Frameworks](#-jakarta-data-and-the-frameworks).
+- The Quarkus extension runs on **Quarkus 4**; Quarkus 3 is not supported. It adds several named Morphium instances and
+  `MorphiumMessaging` as a CDI bean with `@MorphiumMessageListener`.
+- The Spring Boot starter needs **Spring Boot 4.1 or newer**; Spring Boot 3 is not supported.
+
+### InMemoryDriver and PoppyDB
+- The InMemoryDriver is as strict as mongod in more places. A test that passed on a wrong update may now fail; the migration page
+  names the cases.
+- PoppyDB enforces the stored user and custom roles with `--auth` from 7.0 on: users without roles have no
+  rights, `system.*` and the user/role store need `root`, and `--authorization false` restores the 6.x
+  behaviour for one release (with a warning). Existing deployments follow item 52 of the
+  [migration guide](docs/howtos/migration-v6-to-v7.md).
+- PoppyDB verifies the checksum of wire messages, and replication flow control releases a held write after 1 s by default, before a
+  client with default settings gives up.
+
+Highlights of 6.0 to 6.3 and their upgrade notes: [what is new in 6.x](docs/releases/whats-new-v6.md).
+
+## 🧪 Tests & Test Runner
+
+### Maven
+```bash
+# All tests
+mvn test
+
+# Full build with checks
+mvn clean verify
+
+# Tagged test selection
+mvn test -Dgroups="core,messaging"
+
+# Run against a real MongoDB instance
+mvn test -Dmorphium.driver=pooled -Dmorphium.uri=mongodb://localhost/testdb
+```
+
+### `./runtests.sh` helper
+```bash
+# Default: in-memory driver (fast, no MongoDB required)
+./runtests.sh
+
+# Run tagged suites
+./runtests.sh --tags core,messaging
+
+# Parallel runs
+./runtests.sh --parallel 8 --tags core
+
+# Retry only failed methods
+./runtests.sh --rerunfailed
+./runtests.sh --rerunfailed --retry 3
+
+# Single test class
+./runtests.sh CacheTests
+
+# Statistics
+./runtests.sh --stats
+./getFailedTests.sh  # list failed methods
+```
+
+Run `./runtests.sh --help` to see every option.
+
+### Multi-Backend Testing
+
+Tests are parameterized to run against multiple drivers. Use `--driver` to select:
+
+```bash
+# InMemory only (fastest, default)
+./runtests.sh --driver inmem
+
+# Against external MongoDB with all drivers (pooled + single + inmem)
+./runtests.sh --uri mongodb://mongo1,mongo2/testdb --driver all
+
+# Against external MongoDB with pooled driver only
+./runtests.sh --uri mongodb://mongo1,mongo2/testdb --driver pooled
+
+# Against PoppyDB (auto-starts local server)
+./runtests.sh --poppydb --driver pooled  # --morphium-server is a deprecated alias
+```
+
+**Complete test coverage** requires running against all backends:
+```bash
+# 1. Fast in-memory tests
+./runtests.sh --driver inmem
+
+# 2. Real MongoDB tests
+./runtests.sh --uri mongodb://your-mongodb/testdb --driver all
+
+# 3. PoppyDB tests
+./runtests.sh --poppydb --driver pooled  # --morphium-server is a deprecated alias
+```
+
+Tests use a unified `MultiDriverTestBase` with parameterized drivers (each test declares which
+drivers it supports via `@MethodSource`), isolated per parallel slot with unique databases, and
+support method-level reruns (`--rerunfailed`) for fast, targeted retries.
+
+### Test configuration precedence
+
+`TestConfig` consolidates all test settings. Priority order:
+1. System properties (`-Dmorphium.*`)
+2. Environment variables (`MORPHIUM_*`, `MONGODB_URI`)
+3. `src/test/resources/morphium-test.properties`
+4. Defaults (localhost:27017)
+
+## 🔧 InMemoryDriver
+
+### MongoDB-free testing
+
+The in-memory driver provides a largely MongoDB-compatible data store fully in memory:
+
+**Features**
+- ✅ Full CRUD operations
+- ✅ Rich query operator coverage
+- ✅ Aggregation stages such as `$match`, `$group`, `$project`
+- ✅ Single-instance transactions
+- ✅ Basic change streams
+- ✅ JavaScript `$where` support
+
+**Performance**
+- Significantly faster than external MongoDB for tests
+- No network latency
+- No disk I/O
+- Ideal for CI/CD pipelines
+
+**Usage**
+```bash
+# All tests with the in-memory driver
+./runtests.sh --driver inmem
+
+# Specific tests
+mvn test -Dmorphium.driver=inmem -Dtest="CacheTests"
+```
+
+See `docs/howtos/inmemory-driver.md` for feature coverage and limitations. For PoppyDB — the
+standalone MongoDB-compatible server — see the
+[🌱 PoppyDB section](#-poppydb--mongodb-compatible-in-memory-server) above.
+
+## 🚀 Production Use Cases
+
+Organizations run Morphium in production for:
+- **E-commerce**: order processing with guaranteed delivery
+- **Financial services**: coordinating transactions across microservices
+- **Healthcare**: patient-data workflows with strict compliance
+- **IoT platforms**: device state synchronization and command distribution
+- **Content management**: document workflows and event notifications
+
+## 🤝 Community & Contribution
+
+### Stay in touch
+- **Blog**: https://caluga.de
+- **GitHub**: [sboesebeck/morphium](https://github.com/sboesebeck/morphium)
+- **Issues**: Report bugs or request features on GitHub
+
+### Showcase
+Check out the **[Quarkus Morphium Showcase](https://morphium.kopp-cloud.de/)** by Heiko Kopp ([Bardioc1977](https://github.com/Bardioc1977)) — a live, interactive demo of Morphium with Quarkus covering CRUD, caching, aggregation pipelines, geospatial queries, messaging, transactions, Jakarta Data, and more. A great way to explore what Morphium can do before writing a single line of code.
+
+### Contributing
+
+We appreciate pull requests! Areas where help is especially welcome:
+- **InMemoryDriver**: expanding MongoDB feature coverage
+- **Documentation**: tutorials, examples, translations
+- **Performance**: profiling and benchmarks
+- **Tests**: broader scenarios and regression coverage
+
+**How to contribute**
+1. Fork the repository
+2. Create a feature branch **from `develop`** (`git checkout -b feature/AmazingFeature develop`)
+3. Commit your changes (`git commit -m 'Add AmazingFeature'`)
+4. Push the branch (`git push origin feature/AmazingFeature`)
+5. Open a pull request **against `develop`** (not `master`)
+
+**Important:** `master` is only updated during releases. All PRs must target `develop`.
+
+**Tips**
+- Respect test tags (`@Tag("inmemory")`, `@Tag("poppydb")`)
+- Run `./runtests.sh --tags core` before submitting
+- Update documentation when you change APIs
+
+### Security
+
+Found a vulnerability? Please report it privately as described in the [security policy](SECURITY.md), not in a public issue.
+
+## 📜 License
+
+Apache License 2.0 – see [LICENSE](LICENSE) for details.
+
+## 🙏 Thanks
+
+Thanks to every contributor who helped ship Morphium and to the MongoDB community for continuous feedback.
+
+Since 2026, AI coding agents have been part of the daily work on Morphium and PoppyDB - models from Anthropic and OpenAI as well as open-weight models. They were particularly helpful in debugging: reading cluster logs, reproducing races in tests and tracing failures across driver, server and replication code. Design decisions, reviews and releases remain with the maintainers.
+
+A special thank-you goes to **Heiko Kopp** ([Bardioc1977](https://github.com/Bardioc1977)) for countless contributions, real-world feedback from large-scale production deployments, and the excellent [Quarkus Morphium Showcase](https://morphium.kopp-cloud.de/).
+
+---
+
+**Questions?** Open an issue on [GitHub](https://github.com/sboesebeck/morphium/issues) or browse the [documentation](docs/index.md).
+
+**Planning an upgrade?** Follow [Migrating from 6 to 7](docs/howtos/migration-v6-to-v7.md).
+
+Enjoy Morphium! 🚀
+
+*Stephan Bösebeck & the Morphium team*
