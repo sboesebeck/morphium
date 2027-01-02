@@ -1,6 +1,5 @@
 package de.caluga.poppydb;
 
-import de.caluga.morphium.IndexDescription;
 import de.caluga.morphium.Morphium;
 import de.caluga.morphium.MorphiumConfig;
 import de.caluga.morphium.driver.LogRedaction;
@@ -2565,7 +2564,7 @@ public class ReplicationManager {
      * elected primary's, which no replicated write does, and it would resurrect a
      * legitimately dropped index on a node that missed the dropIndexes event.
      */
-    void applyIndexDiff(String db, String coll, List<IndexDescription> primaryIndexes) throws Exception {
+    void applyIndexDiff(String db, String coll, List<Map<String, Object>> primaryIndexes) throws Exception {
         // #323: index DDL is a local write too, and it reaches the driver through a connection
         // rather than a localDriver.<mutator> call - which is how the first sweep missed it. A
         // superseded manager here would put the OLD primary's indexes on its successor's data, or
@@ -2573,25 +2572,26 @@ public class ReplicationManager {
         // expire, which outlives the manager that created it.
         assertStillCurrentApplier("index sync for " + db + "." + coll);
 
-        List<IndexDescription> localIndexes = listIndexesOf(localDriver, db, coll);
+        List<Map<String, Object>> localIndexes = listIndexesOf(localDriver, db, coll);
         Set<String> localNames = new HashSet<>();
         Set<String> primaryNames = new HashSet<>();
 
-        for (IndexDescription l : localIndexes) {
-            localNames.add(l.getName());
+        for (Map<String, Object> l : localIndexes) {
+            localNames.add((String) l.get("name"));
         }
 
         List<Map<String, Object>> toCreate = new ArrayList<>();
 
-        for (IndexDescription p : primaryIndexes) {
+        for (Map<String, Object> p : primaryIndexes) {
             if (isIdIndex(p)) {
                 continue;
             }
 
-            primaryNames.add(p.getName());
+            String name = String.valueOf(p.get("name"));
+            primaryNames.add(name);
 
-            if (!localNames.contains(p.getName())) {
-                toCreate.add(p.asMap());
+            if (!localNames.contains(name)) {
+                toCreate.add(createSpec(p));
             }
         }
 
@@ -2636,8 +2636,10 @@ public class ReplicationManager {
             log.info("Index replication: created {} index(es) on {}", created, namespace);
         }
 
-        for (IndexDescription l : localIndexes) {
-            if (isIdIndex(l) || primaryNames.contains(l.getName())) {
+        for (Map<String, Object> l : localIndexes) {
+            String name = (String) l.get("name");
+
+            if (isIdIndex(l) || primaryNames.contains(name)) {
                 continue;
             }
 
@@ -2645,15 +2647,37 @@ public class ReplicationManager {
 
             try {
                 dropCmd = new DropIndexesCommand(localDriver.getPrimaryConnection(null))
-                .setDb(db).setColl(coll).setIndex(l.getName());
+                .setDb(db).setColl(coll).setIndex(name);
                 dropCmd.execute();
-                log.info("Index replication: dropped stale index {} on {}.{}", l.getName(), db, coll);
+                log.info("Index replication: dropped stale index {} on {}.{}", name, db, coll);
             } finally {
                 if (dropCmd != null) {
                     dropCmd.releaseConnection();
                 }
             }
         }
+    }
+
+    /**
+     * The listing of the primary as a specification for createIndexes: every option of it, which IndexDescription does not carry. Numbers get the class that
+     * the local driver and older peers expect, as IndexDescription gave it to them.
+     */
+    private static Map<String, Object> createSpec(Map<String, Object> listed) {
+        Map<String, Object> spec = new LinkedHashMap<>(listed);
+        spec.remove("v");
+        spec.remove("ns");
+        spec.replaceAll((option, value) -> {
+            if (!(value instanceof Number n)) {
+                return value;
+            }
+
+            if (Set.of("unique", "sparse", "background", "hidden").contains(option)) {
+                return n.doubleValue() != 0;
+            }
+
+            return n.doubleValue() == n.intValue() ? (Object) n.intValue() : value;
+        });
+        return spec;
     }
 
     /** an index of the primary that the local documents refuse; reported once */
@@ -2670,19 +2694,21 @@ public class ReplicationManager {
         return false;
     }
 
-    private boolean isIdIndex(IndexDescription idx) {
-        return idx.getKey() != null && idx.getKey().size() == 1 && idx.getKey().containsKey("_id");
+    private boolean isIdIndex(Map<String, Object> index) {
+        return index.get("key") instanceof Map<?, ?> key && key.size() == 1 && key.containsKey("_id");
     }
 
-    /** listIndexes against any driver; a missing collection reports no indexes (mongod: code 26) */
-    private List<IndexDescription> listIndexesOf(MorphiumDriver drv, String db, String coll) throws MorphiumDriverException {
+    /**
+     * listIndexes against any driver, the documents as the server sends them; a missing collection reports no indexes (mongod: code 26)
+     */
+    private List<Map<String, Object>> listIndexesOf(MorphiumDriver drv, String db, String coll) throws MorphiumDriverException {
         MongoConnection con = null;
         ListIndexesCommand cmd = null;
 
         try {
             con = drv.getReadConnection(null);
             cmd = new ListIndexesCommand(con).setDb(db).setColl(coll);
-            return cmd.execute();
+            return cmd.executeRaw();
         } catch (MorphiumDriverException e) {
             if (e.getMessage() != null && e.getMessage().contains("Error: 26")) {
                 return new ArrayList<>();
@@ -3512,8 +3538,8 @@ public class ReplicationManager {
                     List<Map<String, Object>> indexes = describedIndexes(event);
                     if (!indexes.isEmpty()) {
                         Set<String> present = new HashSet<>();
-                        for (IndexDescription l : listIndexesOf(localDriver, db, coll)) {
-                            present.add(l.getName());
+                        for (Map<String, Object> l : listIndexesOf(localDriver, db, coll)) {
+                            present.add((String) l.get("name"));
                         }
                         for (Map<String, Object> idx : indexes) {
                             String name = (String) idx.get("name");

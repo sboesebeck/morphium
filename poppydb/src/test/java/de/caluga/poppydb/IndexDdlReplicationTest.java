@@ -244,7 +244,7 @@ public class IndexDdlReplicationTest {
         insertDoc(local);
         IndexDescription old = new IndexDescription().setKey(Doc.of("_id", 1)).setName("_id_1");
 
-        rm.applyIndexDiff(DB, COLL, List.of(old));
+        rm.applyIndexDiff(DB, COLL, List.of(old.asMap()));
 
         assertEquals(List.of("_id_"), listIndexes(local).stream().map(IndexDescription::getName).toList());
 
@@ -352,7 +352,7 @@ public class IndexDdlReplicationTest {
 
         local.drop(DB, COLL, null);
         insertDoc(local);
-        rm.applyIndexDiff(DB, COLL, listIndexes(source));
+        rm.applyIndexDiff(DB, COLL, listIndexes(source).stream().map(IndexDescription::asMap).toList());
         assertEquals(List.of("_id_", "negative", "plain", "unique"), listIndexes(local).stream().map(IndexDescription::getName).sorted().toList());
     }
 
@@ -368,7 +368,7 @@ public class IndexDdlReplicationTest {
 
         local.drop(DB, COLL, null);
         insertDoc(local);
-        rm.applyIndexDiff(DB, COLL, listIndexes(source));
+        rm.applyIndexDiff(DB, COLL, listIndexes(source).stream().map(IndexDescription::asMap).toList());
         IndexDescription all = listIndexes(local).stream().filter(i -> "all".equals(i.getName())).findFirst().orElseThrow();
         assertEquals(java.util.Set.of("$**"), all.getKey().keySet());
     }
