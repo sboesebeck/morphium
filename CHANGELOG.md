@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+
+## [7.0.0] - 2027-01-02
+
 ### Highlights - read the [migration guide](https://github.com/sboesebeck/morphium/blob/v7.0.0/docs/howtos/migration-v6-to-v7.md) before upgrading
 - **Writes fail loudly:** rejected writes and missed write concerns raise; a write whose reply is lost is repeated only where the server applies it once, otherwise it raises `MorphiumWriteStateUnknownException`; `retryReads`/`retryWrites` default to true.
 - **Secure defaults:** Java serialization is off; PoppyDB enforces user roles with `--auth` and runs no server-side JavaScript unless enabled.
