@@ -1504,8 +1504,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         for (String opt : INT32_INDEX_OPTIONS) {
             Object v = spec.get(opt);
 
-            if (v instanceof Number && !(v instanceof Integer)) {
-                spec.put(opt, ((Number) v).intValue());
+            // the bounds of a 2d index may have a fraction
+            if (v instanceof Number n && !(v instanceof Integer) && n.doubleValue() == n.intValue()) {
+                spec.put(opt, n.intValue());
             }
         }
     }
@@ -6907,8 +6908,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * reserved {@code $options} map) into the MongoDB wire shape that {@code listIndexes}
      * returns and {@code createIndexes} accepts ({@code v}, {@code key}, {@code name},
      * {@code unique}, {@code sparse}, {@code expireAfterSeconds}, {@code partialFilterExpression},
-     * {@code background}, {@code hidden}, plus {@code weights}/{@code textIndexVersion} for text
-     * indexes). Extracted from the {@link ListIndexesCommand} handler so the dump path (#340)
+     * {@code background}, {@code hidden} and every other option the index has, for a text index also
+     * what MongoDB fills in). Extracted from the {@link ListIndexesCommand} handler so the dump path (#340)
      * writes EXACTLY the shape the wire round trip already proved lossless (PoppyDB index
      * replication, #258) - the two must never drift apart.
      *
@@ -6977,19 +6978,15 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     index.put("hidden", opt.get("hidden"));
                 }
 
-                // Handle text indexes - add weights and textIndexVersion
-                Doc keyDoc = (Doc) index.get("key");
-                boolean isTextIndex = false;
-                Map<String, Object> weights = new HashMap<>();
-                for (var entry : keyDoc.entrySet()) {
-                    if ("text".equals(entry.getValue())) {
-                        isTextIndex = true;
-                        weights.put(entry.getKey(), 1);  // default weight is 1
+                // every other option the index has: without it a secondary and a restore build a different index. A false one is left out.
+                Map<String, Object> options = IndexRules.withTextDefaults((Doc) index.get("key"), (Map<String, Object>) opt);
+
+                if (options != null) {
+                    for (var e : options.entrySet()) {
+                        if (IndexRules.isListedAsGiven(e.getKey()) && e.getValue() != null && !Boolean.FALSE.equals(e.getValue())) {
+                            index.putIfAbsent(e.getKey(), e.getValue());
+                        }
                     }
-                }
-                if (isTextIndex) {
-                    index.put("weights", weights);
-                    index.put("textIndexVersion", 3);  // MongoDB 3.2+ uses version 3
                 }
 
                 indices.add(index);
@@ -18502,7 +18499,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     throw IndexRules.sameNameOtherIndex(name);
                 }
 
-                if (!IndexRules.sameOptions(optionsOf(other), options)) {
+                if (!IndexRules.sameOptions(key, optionsOf(other), options)) {
                     throw IndexRules.sameNameOtherOptions(name);
                 }
 
@@ -18516,7 +18513,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         for (Map<String, Object> other : known) {
             if (sameIndexKeys(other, key) && IndexRules.sameSignature(optionsOf(other), options)) {
-                throw IndexRules.otherName(indexName(other), name, !IndexRules.sameOptions(optionsOf(other), options));
+                throw IndexRules.otherName(indexName(other), name, !IndexRules.sameOptions(key, optionsOf(other), options));
             }
         }
 
@@ -18658,7 +18655,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         keys.remove("$options");
 
         // mongod ignores the options of the _id index
-        if (!isIdKey(keys) && !IndexRules.sameOptions(storedOptions, options)) {
+        if (!isIdKey(keys) && !IndexRules.sameOptions(keys, storedOptions, options)) {
             log.warn("Index {} on {}.{} exists already with other options - the request changes nothing, drop the index first",
                      storedOptions == null ? null : storedOptions.get("name"), db, collection);
         }
