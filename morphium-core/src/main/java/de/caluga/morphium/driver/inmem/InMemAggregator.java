@@ -2678,14 +2678,37 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     firstStage = 1;
                 }
 
+                // what the $group raises is its own error, as in the copying path: not one of the selection of the input, so it is thrown after the try
+                Throwable[] stageFailure = new Throwable[1];
+
                 try {
-                    InMemoryDriver.AggregationInput input = drv.findAggregationInput(q.getDB(), q.getCollectionName(),
-                            leadingMatch, collationMap(), countsOnly(pipeline, firstStage));
+                    InMemoryDriver.AggregationInput input;
+
+                    if (!countsOnly(pipeline, firstStage) && readsOnlyAsFirstStage(pipeline, firstStage)) {
+                        // #355: $group reads the stored documents and returns new ones: no copy of the collection, only of the groups
+                        Map<String, Object> groupStage = pipeline.get(firstStage);
+                        input = drv.aggregateOverStoredDocuments(q.getDB(), q.getCollectionName(), leadingMatch, collationMap(), docs -> {
+                            try {
+                                return execStep(groupStage, docs);
+                            } catch (Throwable t) {
+                                stageFailure[0] = t;
+                                return new ArrayList<>();
+                            }
+                        });
+                        firstStage++;
+                    } else {
+                        input = drv.findAggregationInput(q.getDB(), q.getCollectionName(), leadingMatch, collationMap(), countsOnly(pipeline, firstStage));
+                    }
+
                     result = input.documents();
                     lastInputStage = input.stage();
                     lastInputDocsExamined = input.docsExamined();
                 } catch (MorphiumDriverException e) {
                     throw new IllegalArgumentException(e.getMessage(), e);
+                }
+
+                if (stageFailure[0] != null) {
+                    InMemAggregator.<RuntimeException>rethrow(stageFailure[0]);
                 }
             }
         } else {
@@ -2702,6 +2725,19 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         }
 
         return result;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T extends Throwable> void rethrow(Throwable t) throws T {
+        throw (T) t;
+    }
+
+    /**
+     * #355: true if the stage at {@code index} is a {@code $group}: it never changes the documents it is given (its loop only reads them, see {@code execStep}), so
+     * it can run over the stored documents instead of copies of them.
+     */
+    static boolean readsOnlyAsFirstStage(List<Map<String, Object>> pipeline, int index) {
+        return index < pipeline.size() && pipeline.get(index).size() == 1 && pipeline.get(index).get("$group") instanceof Map<?, ?>;
     }
 
     /**

@@ -11536,6 +11536,86 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     /**
+     * #355: the first stage of a pipeline is a {@code $group}: it only READS the stored documents and returns new ones, so it runs over the stored documents
+     * themselves under the read lock, with no deep copy of the collection first. What it returns is copied before the lock is given back, because an accumulator
+     * ({@code $push}, {@code $first}, {@code $$ROOT}) may hold on to a value of a stored document.
+     *
+     * <p>Each document is what the copying path hands to the stage, for the one difference the copy has: {@code _id} is a {@code MorphiumId} where it is stored as an
+     * {@code ObjectId}. Only such a document is copied (its top level), every other one is passed as it is stored.
+     *
+     * @param stage the stage, applied to the matching documents (it must not change them)
+     */
+    public AggregationInput aggregateOverStoredDocuments(String db, String collection, Map<String, Object> leadingMatch, Map<String, Object> collation,
+            java.util.function.UnaryOperator<List<Map<String, Object>>> stage) throws MorphiumDriverException {
+        java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, collection);
+        lock.readLock().lock();
+
+        try {
+            Map<String, Object> query = leadingMatch == null ? Doc.of() : leadingMatch;
+            CollationRules.check(collation);
+            FilterSyntax.check(query, FilterSyntax.Context.AGGREGATION);
+
+            if (GeoMatching.containsNear(query)) {
+                throw GeoMatching.nearInAggregation();
+            }
+
+            query = rewriteTextSearch(db, collection, query);
+
+            if (!collectionExistsRaw(db, collection)) {
+                CompiledQuery.compile(query, collation); // checks the filter, see find()
+                return new AggregationInput(stage.apply(new ArrayList<>()), "COLLSCAN", 0);
+            }
+
+            List<Map<String, Object>> candidates = query.isEmpty() ? null : selectIndexCandidates(db, collection, query, collation);
+            List<Map<String, Object>> source;
+            String stageName;
+
+            if (candidates == null) {
+                source = existingCollection(db, collection);
+
+                if (source == null) {
+                    source = new ArrayList<>();
+                }
+
+                fullScans++;
+                stageName = "COLLSCAN";
+            } else {
+                source = candidates;
+                indexHits++;
+                stageName = "IXSCAN";
+            }
+
+            CompiledQuery compiledQuery = CompiledQuery.compile(query, collation);
+            // the matches of the stored documents themselves, the stage sees them as the copies would be
+            List<Map<String, Object>> matching = new ArrayList<>();
+
+            for (Map<String, Object> o : source) {
+                if (compiledQuery.matches(o)) {
+                    matching.add(o.get("_id") instanceof ObjectId ? withMorphiumId(o) : o);
+                }
+            }
+
+            List<Map<String, Object>> result = stage.apply(matching);
+            List<Map<String, Object>> copies = new ArrayList<>(result.size());
+
+            for (Map<String, Object> r : result) {
+                copies.add(deepCopyDocWithRetry(r));
+            }
+
+            return new AggregationInput(copies, stageName, source.size());
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /** the top level of a stored document with its ObjectId as the MorphiumId the pipelines work with; nested values are shared, the stage only reads */
+    private static Map<String, Object> withMorphiumId(Map<String, Object> stored) {
+        Map<String, Object> view = new LinkedHashMap<>(stored);
+        view.put("_id", new MorphiumId((ObjectId) stored.get("_id")));
+        return view;
+    }
+
+    /**
      * The {@code $geoNear} stage (GH-401): the documents that match its query and are in its distance range, nearest
      * first, as copies with the distance in them. Always the first stage, so it reads the stored documents.
      */

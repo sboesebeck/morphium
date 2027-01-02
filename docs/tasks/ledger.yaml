@@ -4512,3 +4512,18 @@ tasks:
   - bde4e5a2a
   - 8afb29d2a
   - b26321545
+- id: MOR-284
+  title: 'InMemoryDriver: an aggregation that starts with $group copies the whole collection first'
+  type: defect
+  status: done
+  priority: 3
+  effort: M
+  ticket: 'GitHub #355'
+  description: 'The input of a pipeline was a deep copy of every document the leading $match selects. A $group as first stage only reads them and returns new documents, so it runs over the stored documents under the read lock and only its result is copied before the lock is given back. Not done: the other stages as first stage (they change their input), compiling the $group spec once (problem 2 of the issue).'
+  acceptance:
+  - 'a pipeline that starts with $group copies the groups, not the documents'
+  - 'the answers, the form of _id and the stored documents are the same as with the copying path'
+  evidence: 'InMemGroupWithoutCopyTest (8 tests): 2 red before (500 copies for 500 stored documents), at most 5 after; 6 guards (equality with the copying path, stored documents unchanged, results not aliased, error of the stage) green before and after; the aggregation tests of the module (834) green.'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggregator.java

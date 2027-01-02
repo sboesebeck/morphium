@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 30, blocked 2, done 216
+Status: open 30, blocked 2, done 217
 
 ## Overview
 
@@ -258,6 +258,7 @@ Status: open 30, blocked 2, done 216
 | MOR-276 | done | 3 | defect | InMemoryDriver: pipeline-style updates (u as an array) and findAndModify pipeline; mongod-shaped errors for a wrong update or query | M | GitHub #399 |  |
 | MOR-277 | done | 3 | defect | InMemoryDriver: count and countDocuments copy every matching document | S | GitHub #355 |  |
 | MOR-278 | done | 3 | implementation | PoppyDB: result ledger (lsid, txnNumber) -> reply, a retryable write runs once | M | GitHub #568 |  |
+| MOR-284 | done | 3 | defect | InMemoryDriver: an aggregation that starts with $group copies the whole collection first | M | GitHub #355 |  |
 
 ## Details
 
@@ -4499,4 +4500,21 @@ Depends on: MOR-278
 Ticket: GitHub #568
 
 Commits: bde4e5a2a, 8afb29d2a, b26321545
+
+### MOR-284 InMemoryDriver: an aggregation that starts with $group copies the whole collection first
+
+Status **done**, priority 3, type defect, effort M
+
+The input of a pipeline was a deep copy of every document the leading $match selects. A $group as first stage only reads them and returns new documents, so it runs over the stored documents under the read lock and only its result is copied before the lock is given back. Not done: the other stages as first stage (they change their input), compiling the $group spec once (problem 2 of the issue).
+
+Evidence: InMemGroupWithoutCopyTest (8 tests): 2 red before (500 copies for 500 stored documents), at most 5 after; 6 guards (equality with the copying path, stored documents unchanged, results not aliased, error of the stage) green before and after; the aggregation tests of the module (834) green.
+
+Acceptance:
+
+- a pipeline that starts with $group copies the groups, not the documents
+- the answers, the form of _id and the stored documents are the same as with the copying path
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java, morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggregator.java
+
+Ticket: GitHub #355
 
